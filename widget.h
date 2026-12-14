@@ -28,10 +28,8 @@ private slots: // 槽函数写在这里
     void onTreeClicked(QTreeWidgetItem *item,int column);
 
 private:
-    //   row   第几行
-    //   start 这个包的包数据在 m_data 里从第几字节开始（文件偏移）
-    //   len   这个包多长
-    //   tsUs  时间戳（微秒）= 秒*1000000 + 微秒
+    void resetData();   // 清空表格和数据
+    bool loadPcap(const QString &path);// 读文件 + 扫包 + 填表
     void fillRow(int row,int start,int len,qint64 tsUs);
 
     QLabel *m_label=nullptr;

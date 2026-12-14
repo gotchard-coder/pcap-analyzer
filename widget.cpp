@@ -295,75 +295,95 @@ Widget::Widget(QWidget *parent)
     // 树上某一项被点击 → onTreeClicked（第 7-2 步加的）
     connect(m_tree,&QTreeWidget::itemClicked,this,&Widget::onTreeClicked);
 
-    QFile file(QStringLiteral(PCAP_SAMPLE_DIR "/sample.pcap"));
+    // 启动时读样例文件（"打开文件"和以后的实时抓包都走 loadPcap）
+    loadPcap(QStringLiteral(PCAP_SAMPLE_DIR "/sample.pcap"));
+}
 
+// 清空表格和数据（打开新文件 / 重新抓包之前调用）
+void Widget::resetData()
+{
+    m_table->setRowCount(0);   // 连行带格子一起清
+    m_packetStarts.clear();
+    m_packetLens.clear();
+    m_data.clear();
+    m_tree->clear();
+    m_hex->setPlainText(QStringLiteral("点击左边的表格，这里显示这个包的原始字节"));
+}
+
+// 打开并解析一个 pcap 文件：读文件 → 判断字节序 → 扫所有包 → 填表格
+// 成功返回 true；失败返回 false（失败原因直接显示在顶部 label 上）
+bool Widget::loadPcap(const QString &path)
+{
+    QFile file(path);
     // QIODevice::ReadOnly = 只读模式
     if(!file.open(QIODevice::ReadOnly)){
-        m_label->setText(QStringLiteral("打不开文件"));
-        return ;
+        m_label->setText(QStringLiteral("打不开文件：")+path);
+        return false;
     }
 
-    // readAll()：把整个文件读进内存，返回一串字节（QByteArray）
-    // const：这个变量后面不再修改（好习惯，防止手误改坏）
-    m_data=file.readAll(); // ← 存进成员变量（点击时还要用
-    const QByteArray &data=m_data; // ← data 只是它的"别名"，下面代码不用改
+    resetData();   // 先清空上一次的内容（不然打开第二个文件会叠在一起）
+
+    // readAll()：把整个文件读进内存
+    m_data=file.readAll();
+    const QByteArray &data=m_data;   // data 只是别名，下面代码不用改
+
+    if(data.size()<24){
+        m_label->setText(QStringLiteral("文件太小，不是有效的pcap文件"));
+        return false;
+    }
 
     // 判断字节序 + 读版本号
     const unsigned char m0=static_cast<unsigned char>(data.at(0));
     const unsigned char m1=static_cast<unsigned char>(data.at(1));
 
-    // 默认先假设文件是小端存储(目前只用前两个字节来判断)
-    bool littleEndian=true;
     if(m0==0xd4&&m1==0xc3)
-        littleEndian=true; // 魔数0xD4C3 → 文件为小端字节序
+        m_littleEndian=true;   // 魔数0xD4C3 → 小端
     else if(m0==0xa1&&m1==0xb2)
-        littleEndian=false; // 魔数0xA1B2 → 文件为大端字节序
+        m_littleEndian=false;  // 魔数0xA1B2 → 大端
     else{
-        m_label->setText(QStringLiteral("这不是pcap文件"));
-        return ;
+        m_label->setText(QStringLiteral("这不是pcap文件（pcapng 暂不支持）"));
+        return false;
     }
+    const bool littleEndian=m_littleEndian;
 
-    m_littleEndian=littleEndian; // 存起来，点击时要用
-
-    // pcap文件头：偏移4字节为主版本号、偏移6字节为次版本号，每个版本号占2字节
+    // pcap文件头：偏移4 = 主版本号、偏移6 = 次版本号，各占2字节
     const quint16 major=readU16(data,4,littleEndian);
     const quint16 minor=readU16(data,6,littleEndian);
 
+    // 一次性填表：先关掉刷新，填完再开（大文件不卡的关键之一）
+    m_table->setUpdatesEnabled(false);
 
-    // 读一个包->填一行表格
-    int row=0; // 已经填到第几行
-    int offset=24; // 24  = 跳过文件头
+    // 读一个包 → 填一行表格
+    int row=0;        // 已经填到第几行
+    int offset=24;    // 24 = 跳过文件头
     while(offset+16<=data.size()){
         // 记录头 16 字节：秒(4) 微秒(4) 长度(4) 原始长度(4)
         const quint32 sec=readU32(data,offset,littleEndian);
         const quint32 usec=readU32(data,offset+4,littleEndian);
         const quint32 len=readU32(data,offset+8,littleEndian);
 
-        offset+=16; // 跳过包头
+        offset+=16;   // 跳过记录头
 
         if(len==0||offset+static_cast<int>(len)>data.size())
             break;
 
-        // << 是 QList 的"追加"运算符：把 offset 加到列表末尾
-        m_packetStarts<<offset; // 记住这个包的包数据从哪开始
-        m_packetLens<<static_cast<int>(len); // 这个包有多长
+        m_packetStarts<<offset;               // 包数据从哪开始
+        m_packetLens<<static_cast<int>(len);  // 这个包多长
 
         m_table->insertRow(row);
         fillRow(row, offset, static_cast<int>(len),
-                        qint64(sec)*1000000 + qint64(usec));
+                qint64(sec)*1000000 + qint64(usec));
 
-        offset+=static_cast<int>(len); //跳过这个包的数据，来到下一个包的开头
+        offset+=static_cast<int>(len); // 跳过这个包的数据，到下一个包
         ++row;
-
     }
 
-    // 自动调整所有列的宽度，根据这一列里面内容的长短自适应
-    m_table->resizeColumnsToContents();
+    m_table->setUpdatesEnabled(true);
 
-    // 将版本号拼接成字符串展示到label上，%1、%2、%3会被arg依次替换
+    // 版本号和包数显示到 label
     m_label->setText(QStringLiteral("pcap版本%1.%2，文件里共有%3个包")
             .arg(major).arg(minor).arg(row));
-
+    return true;
 }
 
 // 填一行摘要：序号 / 时间 / 长度 / 源地址 / 目的地址 / 协议
@@ -436,6 +456,7 @@ void Widget::fillRow(int row, int start, int len, qint64 tsUs)
     m_table->setItem(row,4,new QTableWidgetItem(dstText)); // 目的地址
     m_table->setItem(row,5,new QTableWidgetItem(protoText)); // 协议
 }
+
 
 void Widget::onTableClicked(int row)
 {
