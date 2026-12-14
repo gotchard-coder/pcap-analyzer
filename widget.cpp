@@ -17,6 +17,8 @@
 #include <QTextBlock> // 要用 QTextBlock::position() 定位到某一行
 #include <QTextDocument> // document()->findBlockByNumber(rowNum)→ 拿到这一行的 QTextBlock
 #include <QColor> // 高亮用的颜色
+#include <QThread>          // 9.3 采集线程
+#include <QMetaType>        // 9.3 qRegisterMetaType 要用
 #include <QComboBox>        // 9.1 网卡下拉框
 #include <QPushButton>      // 8.3 "打开文件"按钮
 #include <QHBoxLayout>      // 8.3 把按钮横着排一行
@@ -226,6 +228,10 @@ static int hexPosOfByte(const QTextDocument *doc,int byteIndex){
 Widget::Widget(QWidget *parent)
     : QWidget(parent)
 {    
+    // ★ 必须注册：PacketBatch 要跨线程用信号传，不注册 Qt 会悄悄把这个信号丢掉
+    //   现象就是"抓到了包、统计也在涨，但表格一行都没有"
+    qRegisterMetaType<PacketBatch>("PacketBatch");
+
     resize(1000,420);
     setWindowTitle(QStringLiteral("MyPktView"));
     setAcceptDrops(true);   // 8.3 允许把文件拖进窗口（不写这行收不到拖拽）
@@ -307,9 +313,13 @@ Widget::Widget(QWidget *parent)
     m_devBox=new QComboBox(this);
     m_devBox->setMinimumWidth(300);
 
+    // 9.3：开始/停止抓包按钮
+    m_capBtn=new QPushButton(QStringLiteral("开始抓包"),this);
+
     QHBoxLayout *topBar=new QHBoxLayout;
     topBar->addWidget(m_openBtn);
-    topBar->addWidget(m_devBox,2);   // 2 = 让它比按钮多占点宽度
+    topBar->addWidget(m_devBox,2);
+    topBar->addWidget(m_capBtn);
     topBar->addStretch(1);
 
     // 布局：不放进布局的控件会贴在左上角、还可能被别的控件盖住
@@ -331,6 +341,9 @@ Widget::Widget(QWidget *parent)
 
     // 8.3：点"打开文件" → 弹对话框选文件
     connect(m_openBtn,&QPushButton::clicked,this,&Widget::onOpenFile);
+
+    // 9.3：点"开始抓包" → onToggleCapture
+    connect(m_capBtn,&QPushButton::clicked,this,&Widget::onToggleCapture);
 
     // 启动时读样例文件（"打开文件"和以后的实时抓包都走 loadPcap）
     loadPcap(QStringLiteral(PCAP_SAMPLE_DIR "/sample.pcap"));
@@ -470,6 +483,121 @@ void Widget::fillDeviceList()
             break;
         }
     }
+}
+
+// 9.3：开始 / 停止抓包
+void Widget::onToggleCapture()
+{
+    if(!m_live){
+        // 选中的网卡名藏在 itemData 里（9.1 存进去的）
+        const QString dev=m_devBox->currentData().toString();
+        if(dev.isEmpty()){
+            m_label->setText(QStringLiteral("没有可用网卡：先看下拉框里有没有网卡"));
+            return;
+        }
+
+        resetData();
+        m_captured=0;
+
+        // ---- 建线程 + 把 worker 挪进线程 ----
+        m_capThread=new QThread(this);
+        m_worker=new CaptureWorker;      // ★ 不给父对象！moveToThread 要求它没有父对象
+        m_worker->moveToThread(m_capThread);
+
+        // ---- 线程一启动，就在子线程里进抓包循环（start 是阻塞的，直到 stop 才返回）----
+        connect(m_capThread,&QThread::started,m_worker,[this,dev]{
+            m_worker->start(dev,QString());   // 过滤表达式 9.4 再加，先传空
+        });
+
+        // ---- worker 的信号 → 界面线程的槽（跨线程自动排队，安全）----
+        connect(m_worker,&CaptureWorker::batchReady,this,&Widget::onBatch);
+        connect(m_worker,&CaptureWorker::stats,this,&Widget::onStats);
+        connect(m_worker,&CaptureWorker::error,this,[this](const QString &msg){
+            // 出错（网卡打不开 / 过滤表达式错）→ 把界面恢复成"没在抓"
+            if(m_live){
+                m_worker->stop();
+                m_capThread->quit();
+                m_capThread->wait(2000);
+                m_capThread->deleteLater();
+                m_capThread=nullptr;
+                m_worker=nullptr;
+                m_live=false;
+                m_capBtn->setText(QStringLiteral("开始抓包"));
+            }
+            m_label->setText(msg);
+        });
+        connect(m_capThread,&QThread::finished,m_worker,&QObject::deleteLater);
+
+        m_capThread->start();
+
+        m_live=true;
+        m_capBtn->setText(QStringLiteral("停止抓包"));
+        m_label->setText(QStringLiteral("抓包中…"));
+    }else{
+        // ---- 停止：顺序不能反 ----
+        m_worker->stop();          // ① 告诉线程"别抓了"（它每 200ms 检查一次）
+        m_capThread->quit();       // ② 让线程的事件循环退出
+        m_capThread->wait(2000);   // ③ 等它真的退出（最多等 2 秒）
+
+        m_capThread->deleteLater();
+        m_capThread=nullptr;
+        m_worker=nullptr;
+        m_live=false;
+
+        m_capBtn->setText(QStringLiteral("开始抓包"));
+        m_label->setText(QStringLiteral("已停止，共 %1 个包").arg(m_captured));
+    }
+}
+
+// 9.3：收到一批实时包 → ★ 追加进 m_data，解析代码一行都不用改
+void Widget::onBatch(const PacketBatch &b)
+{
+    if(b.lens.isEmpty())
+        return;
+
+    if(m_data.size()>m_maxBytes){
+        m_label->setText(QStringLiteral("缓存已达 200MB 上限，请停止后重新开始"));
+        return;
+    }
+
+    const int base=m_data.size();    // 这批包从 m_data 的第几字节开始
+    m_data.append(b.blob);
+
+    m_table->setUpdatesEnabled(false);   // 整批一起插，界面才不会假死
+
+    for(int i=0;i<b.lens.size();++i){
+        const int start=base+b.starts.at(i);
+        const int len=b.lens.at(i);
+
+        m_packetStarts<<start;
+        m_packetLens<<len;
+        ++m_captured;
+
+        if(m_table->rowCount()>=kMaxRows)   // 行数封顶，别让表格无限膨胀
+            continue;
+
+        const int row=m_table->rowCount();
+        m_table->insertRow(row);
+        fillRow(row,start,len,b.tss.at(i));   // ← 8.1 抽的那个函数，这里又用了一次
+    }
+
+    m_table->setUpdatesEnabled(true);
+    m_table->scrollToBottom();
+
+    // 停止瞬间可能还有最后一批包进来：把标签也同步一下
+    if(!m_live)
+        m_label->setText(QStringLiteral("已停止，共 %1 个包").arg(m_captured));
+}
+
+// 9.3：每秒统计（抓了多少、驱动丢了多少）
+void Widget::onStats(quint64 total,quint64 drop)
+{
+    if(!m_live)     // 停止后迟到的统计，别覆盖"已停止"的标签
+        return;
+
+    const double rate=total?drop*100.0/double(total):0.0;
+    m_label->setText(QStringLiteral("已抓 %1 包，驱动丢包 %2 个（丢包率 %3%）")
+                     .arg(total).arg(drop).arg(rate,0,'f',2));
 }
 
 // 8.3：点"打开文件"按钮 → 弹系统对话框 → 用选中的路径调 loadPcap
@@ -927,5 +1055,12 @@ void Widget::onTreeClicked(QTreeWidgetItem *item, int column)
 
 Widget::~Widget()
 {
-
+    // 9.3：关窗口时如果还在抓包，必须先让线程停下来
+    //       （线程没退就析构 Widget，程序会崩）
+    if(m_worker)
+        m_worker->stop();
+    if(m_capThread){
+        m_capThread->quit();
+        m_capThread->wait(2000);
+    }
 }
