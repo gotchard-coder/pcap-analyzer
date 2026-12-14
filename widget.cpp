@@ -229,6 +229,8 @@ Widget::Widget(QWidget *parent)
     setAcceptDrops(true);   // 8.3 允许把文件拖进窗口（不写这行收不到拖拽）
 
     m_label =new QLabel(this);
+    // 标签只占一行高，别被布局拉伸（不写这行，窗口拉大时标签会变成一大块空白）
+    m_label->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
     m_label->setText(QStringLiteral("正在读取...."));
 
     m_table=new QTableWidget(this);
@@ -246,8 +248,16 @@ Widget::Widget(QWidget *parent)
     // 隐藏最左边那列行号（1,2,3… 是自动的，不好看） vertical：垂直的
     m_table->verticalHeader()->setVisible(false);
 
-    // 最后一列自动撑满  horizontal：水平的
-    m_table->horizontalHeader()->setStretchLastSection(true);
+    // ---- 8.4 性能：固定列宽 + 关掉自动换行 ----
+    // 为什么不用 resizeColumnsToContents()：它要按内容算每列宽度，包一多就慢
+    // 这里把 4 列写死宽度，源地址/目的地址两列让它自己拉伸填满剩余空间
+    m_table->setWordWrap(false);      // 不自动换行：少一堆排版计算
+    m_table->setColumnWidth(0,60);    // 序号
+    m_table->setColumnWidth(1,170);   // 时间(秒)
+    m_table->setColumnWidth(2,90);    // 长度(字节)
+    m_table->setColumnWidth(5,90);    // 协议
+    m_table->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch); // 源地址
+    m_table->horizontalHeader()->setSectionResizeMode(4,QHeaderView::Stretch); // 目的地址
 
     // 禁止用户双击改内容
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -296,9 +306,9 @@ Widget::Widget(QWidget *parent)
 
     // 布局：不放进布局的控件会贴在左上角、还可能被别的控件盖住
     QVBoxLayout *layout=new QVBoxLayout(this);
-    layout->addLayout(topBar);    // 第 1 行：打开文件按钮
-    layout->addWidget(m_label);   // 第 2 行：提示文字
-    layout->addWidget(splitter);  // 第 3 行：左边表格 + 右边（树/十六进制）
+    layout->addLayout(topBar);      // 第 1 行：打开文件按钮
+    layout->addWidget(m_label);     // 第 2 行：提示文字
+    layout->addWidget(splitter, 1); // 第 3 行：表格 + 右边 —— 最后的 1 = 让它吃掉所有剩余高度
 
     // ============ 信号槽：把"点表格"接到"onTableClicked" ============
     // connect(谁发信号, 发什么信号, 谁来处理, 处理函数)
