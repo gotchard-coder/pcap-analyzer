@@ -29,9 +29,11 @@ DEFINES += QT_DEPRECATED_WARNINGS
 DEFINES += PCAP_SAMPLE_DIR=\\\"$$PWD/samples\\\"
 
 SOURCES += main.cpp\
-        widget.cpp
+        widget.cpp \
+    captureworker.cpp
 
-HEADERS  += widget.h
+HEADERS  += widget.h \
+    captureworker.h
 
 # ---- 9.1 实时抓包：Npcap SDK（换电脑只改下面这一行路径）----
 #   32 位 MinGW 必须用 Lib/wpcap.lib（不是 Lib/x64/wpcap.lib）
