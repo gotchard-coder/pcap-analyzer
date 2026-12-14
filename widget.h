@@ -28,6 +28,12 @@ private slots: // 槽函数写在这里
     void onTreeClicked(QTreeWidgetItem *item,int column);
 
 private:
+    //   row   第几行
+    //   start 这个包的包数据在 m_data 里从第几字节开始（文件偏移）
+    //   len   这个包多长
+    //   tsUs  时间戳（微秒）= 秒*1000000 + 微秒
+    void fillRow(int row,int start,int len,qint64 tsUs);
+
     QLabel *m_label=nullptr;
     QTableWidget *m_table=nullptr; // 表格控件
     QTreeWidget *m_tree=nullptr; // 右边的协议分层树

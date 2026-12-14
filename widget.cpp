@@ -349,82 +349,8 @@ Widget::Widget(QWidget *parent)
         m_packetLens<<static_cast<int>(len); // 这个包有多长
 
         m_table->insertRow(row);
-        // m_table->setItem(行号, 列号, QTableWidgetItem对象)
-        m_table->setItem(row,0,new QTableWidgetItem(QString::number(row+1))); // 序号
-        m_table->setItem(row,1,new QTableWidgetItem(
-                             QString::number(sec+usec/1000000.0,'f',6))); // 时间(秒)
-        m_table->setItem(row,2,new QTableWidgetItem(QString::number(len))); // 长度
-
-        // 解析以太网头（14字节)+IPv4头，填地址
-        if(len>=14){
-            const int ethStart=offset;
-            const QString dstMac=macToString(data,ethStart); // 偏移 0：目的 MAC
-            const QString srcMac=macToString(data,ethStart+6); // 偏移 6：源 MAC
-
-            // 以太网"类型"字段（偏移 12，占 2 字节） Ethernet 以太网
-            //    ⚠️ 传 false：包里面的字段是大端（网络字节序）
-            const quint16 ethType=readU16(data,ethStart+12,false);
-
-            // 先默认显示mac
-            QString srcText=srcMac;
-            QString dstText=dstMac;
-
-            // 先默认协议未知 protocol（协议）
-            QString protoText=QStringLiteral("其他");
-
-            // 如果是IPv4（类型=0x0800),再往下挖一层，改成显示IP
-            if(ethType==0x0800&&len>=34){ // 14(以太网头) + 20(IP头) = 34
-                const int ipStart=ethStart+14;
-                srcText=ipv4ToString(data,ipStart+12);
-                dstText=ipv4ToString(data,ipStart+16);
-
-                //看 IP 头的"协议号"（偏移 9，1 字节）
-                // 6=TCP、17=UDP、1=ICMP
-                const int ipProto=static_cast<unsigned char>(data.at(ipStart+9));
-                if(ipProto==6)
-                    protoText=QStringLiteral("TCP");
-                else if(ipProto==17)
-                    protoText=QStringLiteral("UDP");
-                else if(ipProto==1)
-                    protoText=QStringLiteral("ICMP");
-                else
-                    protoText=QStringLiteral("IP %1").arg(ipProto);
-
-                // TCP / UDP 有端口，读出来接到地址后面
-                if(ipProto==6||ipProto==17){
-                    // IP 首部长度不是固定的 20 字节！
-                    // 它写在 IP 头的第 1 个字节的"低 4 位"里，单位是 4 字节：
-                    //   & 0x0F  = 取低 4 位（按位与）
-                    //   再 × 4  = 换算成字节数（通常是 20）(4 字节为单位)
-                    const int ipHeaderLen=
-                            (static_cast<unsigned char>(data.at(ipStart))&0x0F)*4;
-
-                    const int transStart=ipStart+ipHeaderLen; // TCP/UDP 头紧跟在 IP 头后面
-
-                    if(transStart+4<=data.size()){
-                        // 端口各占2字节
-                        const quint16 srcPort=readU16(data,transStart,false); // 偏移 0：源端口
-                        const quint16 dstPort=readU16(data,transStart+2,false); // 偏移2：目的端口
-
-                        // += 是"接到字符串后面"：把 IP 变成 "IP:端口"
-                        srcText+=QStringLiteral(":%1").arg(srcPort);
-                        dstText+=QStringLiteral(":%1").arg(dstPort);
-                    }
-                }
-
-            }else if(ethType==0x0806){
-                protoText=QStringLiteral("ARP"); // 非 IPv4（样例里是 ARP）
-            }else{
-                protoText=QString("0x%1").arg(ethType,4,16,QLatin1Char('0'));
-            }
-
-            m_table->setItem(row,3,new QTableWidgetItem(srcText)); // 第 3 列：源地址
-            m_table->setItem(row,4,new QTableWidgetItem(dstText)); // 第 4 列：目的地址
-            m_table->setItem(row,5,new QTableWidgetItem(protoText)); // 第5列：协议
-        }
-
-
-
+        fillRow(row, offset, static_cast<int>(len),
+                        qint64(sec)*1000000 + qint64(usec));
 
         offset+=static_cast<int>(len); //跳过这个包的数据，来到下一个包的开头
         ++row;
@@ -438,6 +364,77 @@ Widget::Widget(QWidget *parent)
     m_label->setText(QStringLiteral("pcap版本%1.%2，文件里共有%3个包")
             .arg(major).arg(minor).arg(row));
 
+}
+
+// 填一行摘要：序号 / 时间 / 长度 / 源地址 / 目的地址 / 协议
+// 注意：start、len 都是【文件偏移】，和 m_packetStarts / m_packetLens 里存的值一致
+void Widget::fillRow(int row, int start, int len, qint64 tsUs)
+{
+    m_table->setItem(row,0,new QTableWidgetItem(QString::number(row+1))); // 序号
+    m_table->setItem(row,1,new QTableWidgetItem(
+                         QString::number(tsUs/1000000.0,'f',6))); // 时间(秒)
+    m_table->setItem(row,2,new QTableWidgetItem(QString::number(len))); // 长度
+
+    // 防御：连以太网头都不够 / 越界，就不填后三列
+    if(start<0||start+len>m_data.size()||len<14)
+        return;
+
+    const int ethStart=start;
+    const QString dstMac=macToString(m_data,ethStart); // 偏移 0：目的 MAC
+    const QString srcMac=macToString(m_data,ethStart+6); // 偏移 6：源 MAC
+
+    // 以太网"类型"字段（偏移 12，占 2 字节）
+    //   ⚠️ 传 false：包里面的字段是大端（网络字节序）
+    const quint16 ethType=readU16(m_data,ethStart+12,false);
+
+    // 先默认显示 MAC / 协议未知
+    QString srcText=srcMac;
+    QString dstText=dstMac;
+    QString protoText=QStringLiteral("其他");
+
+    // 如果是 IPv4（类型=0x0800），再往下挖一层，改成显示 IP
+    if(ethType==0x0800&&len>=34){ // 14(以太网头) + 20(IP头) = 34
+        const int ipStart=ethStart+14;
+        srcText=ipv4ToString(m_data,ipStart+12);
+        dstText=ipv4ToString(m_data,ipStart+16);
+
+        // IP 头偏移 9 的"协议号"：6=TCP、17=UDP、1=ICMP
+        const int ipProto=static_cast<unsigned char>(m_data.at(ipStart+9));
+        if(ipProto==6)
+            protoText=QStringLiteral("TCP");
+        else if(ipProto==17)
+            protoText=QStringLiteral("UDP");
+        else if(ipProto==1)
+            protoText=QStringLiteral("ICMP");
+        else
+            protoText=QStringLiteral("IP %1").arg(ipProto);
+
+        // TCP / UDP 有端口，读出来接到地址后面
+        if(ipProto==6||ipProto==17){
+            // IP 首部长度不是固定的 20 字节！
+            // 它写在 IP 头的第 1 个字节的"低 4 位"里，单位是 4 字节：
+            //   & 0x0F  = 取低 4 位（按位与）
+            //   再 × 4  = 换算成字节数（通常是 20）(4 字节为单位)
+            const int ipHeaderLen=
+                    (static_cast<unsigned char>(m_data.at(ipStart))&0x0F)*4;
+            const int transStart=ipStart+ipHeaderLen;
+
+            if(transStart+4<=m_data.size()){
+                const quint16 srcPort=readU16(m_data,transStart,false); // 源端口
+                const quint16 dstPort=readU16(m_data,transStart+2,false); // 目的端口
+                srcText+=QStringLiteral(":%1").arg(srcPort);
+                dstText+=QStringLiteral(":%1").arg(dstPort);
+            }
+        }
+    }else if(ethType==0x0806){
+        protoText=QStringLiteral("ARP");
+    }else{
+        protoText=QString("0x%1").arg(ethType,4,16,QLatin1Char('0'));
+    }
+
+    m_table->setItem(row,3,new QTableWidgetItem(srcText)); // 源地址
+    m_table->setItem(row,4,new QTableWidgetItem(dstText)); // 目的地址
+    m_table->setItem(row,5,new QTableWidgetItem(protoText)); // 协议
 }
 
 void Widget::onTableClicked(int row)
