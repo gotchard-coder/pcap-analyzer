@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <QVector>
+#include <QMutex>
 
 #include <atomic>
 
@@ -29,16 +30,26 @@ public:
 
 public slots:
     void start(const QString &device, const QString &filter); // 进入抓包循环（阻塞）
-    void stop();                                              // 只置标志，从界面线程调用
+    void stop(); // 只置标志，从界面线程调用
+
+public:
+    // 9.4：界面线程直接调用（内部加锁，线程安全，不走信号队列）
+    //      —— 抓包过程中换过滤表达式用
+    void setFilter(const QString &filter);
 
 signals:
     void batchReady(const PacketBatch &batch);   // 一批包攒好了
     void stats(quint64 captured, quint64 dropped); // 每秒统计
-    void error(const QString &msg);              // 出错了
+    void error(const QString &msg);      // 出错了
 
 private:
     // 用 atomic 而不是 volatile：界面线程写、采集线程读，要真正的原子语义
     std::atomic<bool> m_running{false};
+
+    // 9.4：抓包过程中"换过滤表达式"用
+    QMutex m_filterMutex;
+    QString m_pendingFilter;
+    bool m_filterDirty=false;
 };
 
 #endif // CAPTUREWORKER_H

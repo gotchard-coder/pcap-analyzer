@@ -19,6 +19,7 @@
 #include <QColor> // 高亮用的颜色
 #include <QThread>          // 9.3 采集线程
 #include <QMetaType>        // 9.3 qRegisterMetaType 要用
+#include <QLineEdit>        // 9.4 过滤表达式输入框
 #include <QComboBox>        // 9.1 网卡下拉框
 #include <QPushButton>      // 8.3 "打开文件"按钮
 #include <QHBoxLayout>      // 8.3 把按钮横着排一行
@@ -225,6 +226,20 @@ static int hexPosOfByte(const QTextDocument *doc,int byteIndex){
     return doc->findBlockByNumber(line).position()+x;
 }
 
+// 9.4：把"应用名"翻译成 BPF 能懂的写法（BPF 只认协议和端口，不认 dns/http）
+static QString normalizeFilter(QString f)
+{
+    f=f.trimmed().toLower();
+
+    if(f==QLatin1String("dns"))   return QStringLiteral("port 53");
+    if(f==QLatin1String("http"))  return QStringLiteral("tcp port 80");
+    if(f==QLatin1String("https")) return QStringLiteral("tcp port 443");
+    if(f==QLatin1String("dhcp"))  return QStringLiteral("udp port 67 or udp port 68");
+    if(f==QLatin1String("ssh"))   return QStringLiteral("tcp port 22");
+
+    return f;   // 其余原样（tcp / udp / icmp / arp / ip / port 80 / host 1.2.3.4 …）
+}
+
 Widget::Widget(QWidget *parent)
     : QWidget(parent)
 {    
@@ -313,12 +328,18 @@ Widget::Widget(QWidget *parent)
     m_devBox=new QComboBox(this);
     m_devBox->setMinimumWidth(300);
 
+    // 9.4：过滤表达式输入框（BPF 语法，可留空）
+    m_filterEdit=new QLineEdit(this);
+    m_filterEdit->setPlaceholderText(
+                QStringLiteral("过滤，可留空：tcp / port 53 / host 8.8.8.8（也可填 dns http https dhcp）"));
+
     // 9.3：开始/停止抓包按钮
     m_capBtn=new QPushButton(QStringLiteral("开始抓包"),this);
 
     QHBoxLayout *topBar=new QHBoxLayout;
     topBar->addWidget(m_openBtn);
     topBar->addWidget(m_devBox,2);
+    topBar->addWidget(m_filterEdit,2);
     topBar->addWidget(m_capBtn);
     topBar->addStretch(1);
 
@@ -344,6 +365,30 @@ Widget::Widget(QWidget *parent)
 
     // 9.3：点"开始抓包" → onToggleCapture
     connect(m_capBtn,&QPushButton::clicked,this,&Widget::onToggleCapture);
+
+    // 9.4：抓包过程中改过滤 + 回车 → 立刻生效（不用停止再开始）
+    connect(m_filterEdit,&QLineEdit::returnPressed,this,[this]{
+        const QString raw=m_filterEdit->text().trimmed().toLower();
+        const QString filter=normalizeFilter(raw);
+
+        if(!m_live||!m_worker){
+            m_label->setText(QStringLiteral("还没在抓包：先点开始抓包，过滤才会生效"));
+            return;
+        }
+
+        m_worker->setFilter(filter);   // 采集线程会自己 pcap_setfilter
+
+        // 把真实写法显示出来：别让简写翻译藏住 BPF 语法
+        if(filter==raw)
+            m_label->setText(filter.isEmpty()
+                             ? QStringLiteral("过滤已清空（抓全部包）")
+                             : QStringLiteral("过滤已生效：%1（表格不再加行=在过滤；没有新包=暂时没有匹配流量）")
+                               .arg(filter));
+        else
+            m_label->setText(QStringLiteral("过滤已生效：%1 —— 你填的 %2 是简写，BPF 真实写法是 %1；"
+                                            "没有新包=暂时没有匹配流量")
+                             .arg(filter,raw));
+    });
 
     // 启动时读样例文件（"打开文件"和以后的实时抓包都走 loadPcap）
     loadPcap(QStringLiteral(PCAP_SAMPLE_DIR "/sample.pcap"));
@@ -504,9 +549,12 @@ void Widget::onToggleCapture()
         m_worker=new CaptureWorker;      // ★ 不给父对象！moveToThread 要求它没有父对象
         m_worker->moveToThread(m_capThread);
 
+        const QString raw=m_filterEdit->text().trimmed().toLower();
+        const QString filter=normalizeFilter(raw);
+
         // ---- 线程一启动，就在子线程里进抓包循环（start 是阻塞的，直到 stop 才返回）----
-        connect(m_capThread,&QThread::started,m_worker,[this,dev]{
-            m_worker->start(dev,QString());   // 过滤表达式 9.4 再加，先传空
+        connect(m_capThread,&QThread::started,m_worker,[this,dev,filter]{
+            m_worker->start(dev,filter);
         });
 
         // ---- worker 的信号 → 界面线程的槽（跨线程自动排队，安全）----
@@ -532,7 +580,14 @@ void Widget::onToggleCapture()
 
         m_live=true;
         m_capBtn->setText(QStringLiteral("停止抓包"));
-        m_label->setText(QStringLiteral("抓包中…"));
+        // 把当前生效的过滤条件显示出来（简写的话把 BPF 真实写法也讲清楚）
+        if(filter.isEmpty())
+            m_label->setText(QStringLiteral("抓包中…（未设过滤，抓全部）"));
+        else if(filter==raw)
+            m_label->setText(QStringLiteral("抓包中…（过滤：%1）").arg(filter));
+        else
+            m_label->setText(QStringLiteral("抓包中…（过滤：%1 —— 你填的 %2 是简写）")
+                             .arg(filter,raw));
     }else{
         // ---- 停止：顺序不能反 ----
         m_worker->stop();          // ① 告诉线程"别抓了"（它每 200ms 检查一次）

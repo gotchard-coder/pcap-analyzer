@@ -53,6 +53,32 @@ void CaptureWorker::start(const QString &device, const QString &filter)
     quint64 total=0;
 
     while(m_running){
+        // 9.4：抓包过程中换了过滤表达式？在这里应用
+        //   pcap_setfilter 在"同一个采集线程"里调用是安全的；但不能从别的线程调
+        {
+            QString newFilter;
+            bool dirty=false;
+            {
+                QMutexLocker lock(&m_filterMutex);
+                if(m_filterDirty){
+                    newFilter=m_pendingFilter;
+                    m_filterDirty=false;
+                    dirty=true;
+                }
+            }
+            if(dirty){
+                bpf_program np;
+                if(pcap_compile(h,&np,newFilter.toLocal8Bit().constData(),1,
+                                PCAP_NETMASK_UNKNOWN)!=0){
+                    emit error(QStringLiteral("新过滤表达式有错（旧的继续用）：")
+                               +QString::fromLocal8Bit(pcap_geterr(h)));
+                }else{
+                    pcap_setfilter(h,&np);
+                    pcap_freecode(&np);
+                }
+            }
+        }
+
         pcap_pkthdr *hdr=nullptr;
         const u_char *pkt=nullptr;
         const int r=pcap_next_ex(h,&hdr,&pkt);
@@ -99,4 +125,11 @@ void CaptureWorker::start(const QString &device, const QString &filter)
 void CaptureWorker::stop()
 {
     m_running=false;
+}
+
+void CaptureWorker::setFilter(const QString &filter)
+{
+    QMutexLocker lock(&m_filterMutex);
+    m_pendingFilter=filter;
+    m_filterDirty=true;
 }

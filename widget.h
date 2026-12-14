@@ -13,6 +13,7 @@ class QTreeWidget;
 class QPlainTextEdit;
 class QTreeWidgetItem;
 class QComboBox;
+class QLineEdit;
 class QThread;
 class QPushButton;
 class QDragEnterEvent;
@@ -56,6 +57,7 @@ private:
     QPlainTextEdit *m_hex=nullptr; // 右下角的十六进制视图
     QPushButton *m_openBtn=nullptr; // "打开文件"按钮（8.3）
     QComboBox *m_devBox=nullptr; // 9.1 网卡下拉框
+    QLineEdit *m_filterEdit=nullptr; // 9.4 过滤表达式输入框
     QPushButton *m_capBtn=nullptr;     // "开始/停止抓包"按钮（9.3）
     QThread *m_capThread=nullptr;      // 采集线程（9.3）
     CaptureWorker *m_worker=nullptr;   // 采集对象（9.3）
