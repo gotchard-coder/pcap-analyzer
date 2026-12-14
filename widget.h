@@ -11,6 +11,9 @@ class QTableWidget;
 class QTreeWidget;
 class QPlainTextEdit;
 class QTreeWidgetItem;
+class QPushButton;
+class QDragEnterEvent;
+class QDropEvent;
 QT_END_NAMESPACE
 
 class Widget : public QWidget
@@ -21,11 +24,18 @@ public:
     explicit Widget(QWidget *parent = 0);  // explicit = 禁止隐式转换
     ~Widget();
 
+protected:
+    // 把 .pcap 文件拖进窗口（8.3）
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
+
 private slots: // 槽函数写在这里
     void onTableClicked(int row); // 表格被点击时自动调用
 
     // 树上的某一项被点击时自动调用
     void onTreeClicked(QTreeWidgetItem *item,int column);
+
+    void onOpenFile();  // 点"打开文件"按钮（8.3）
 
 private:
     void resetData();   // 清空表格和数据
@@ -36,6 +46,7 @@ private:
     QTableWidget *m_table=nullptr; // 表格控件
     QTreeWidget *m_tree=nullptr; // 右边的协议分层树
     QPlainTextEdit *m_hex=nullptr; // 右下角的十六进制视图
+    QPushButton *m_openBtn=nullptr; // "打开文件"按钮（8.3）
 
     QByteArray m_data; // 整个文件的字节（点击时还要用)
     QList<int> m_packetStarts; // 每个包的"包数据"从文件的第几字节开始

@@ -16,6 +16,13 @@
 #include <QTextBlock> // 要用 QTextBlock::position() 定位到某一行
 #include <QTextDocument> // document()->findBlockByNumber(rowNum)→ 拿到这一行的 QTextBlock
 #include <QColor> // 高亮用的颜色
+#include <QPushButton>      // 8.3 "打开文件"按钮
+#include <QHBoxLayout>      // 8.3 把按钮横着排一行
+#include <QFileDialog>      // 8.3 选文件对话框
+#include <QMimeData>        // 8.3 拖拽：从里面取文件路径
+#include <QDragEnterEvent>  // 8.3
+#include <QDropEvent>       // 8.3
+#include <QUrl>             // 8.3
 
 static quint16 readU16(const QByteArray &d,int offset,bool littleEndian){
     if(offset+2>d.size())
@@ -219,6 +226,7 @@ Widget::Widget(QWidget *parent)
 {    
     resize(1000,420);
     setWindowTitle(QStringLiteral("MyPktView"));
+    setAcceptDrops(true);   // 8.3 允许把文件拖进窗口（不写这行收不到拖拽）
 
     m_label =new QLabel(this);
     m_label->setText(QStringLiteral("正在读取...."));
@@ -279,10 +287,18 @@ Widget::Widget(QWidget *parent)
     splitter->setStretchFactor(0,3); // 左边占 3 份宽,0代表左
     splitter->setStretchFactor(1,2); // 右边占 2 份宽,1代表右
 
+    // ---- 8.3 顶部工具条：打开文件按钮 ----
+    m_openBtn=new QPushButton(QStringLiteral("打开文件"),this);
+
+    QHBoxLayout *topBar=new QHBoxLayout;
+    topBar->addWidget(m_openBtn);
+    topBar->addStretch(1);   // 往右撑开，免得按钮被拉成一长条
+
     // 布局：不放进布局的控件会贴在左上角、还可能被别的控件盖住
     QVBoxLayout *layout=new QVBoxLayout(this);
-    layout->addWidget(m_label);
-    layout->addWidget(splitter);
+    layout->addLayout(topBar);    // 第 1 行：打开文件按钮
+    layout->addWidget(m_label);   // 第 2 行：提示文字
+    layout->addWidget(splitter);  // 第 3 行：左边表格 + 右边（树/十六进制）
 
     // ============ 信号槽：把"点表格"接到"onTableClicked" ============
     // connect(谁发信号, 发什么信号, 谁来处理, 处理函数)
@@ -294,6 +310,9 @@ Widget::Widget(QWidget *parent)
 
     // 树上某一项被点击 → onTreeClicked（第 7-2 步加的）
     connect(m_tree,&QTreeWidget::itemClicked,this,&Widget::onTreeClicked);
+
+    // 8.3：点"打开文件" → 弹对话框选文件
+    connect(m_openBtn,&QPushButton::clicked,this,&Widget::onOpenFile);
 
     // 启动时读样例文件（"打开文件"和以后的实时抓包都走 loadPcap）
     loadPcap(QStringLiteral(PCAP_SAMPLE_DIR "/sample.pcap"));
@@ -384,6 +403,39 @@ bool Widget::loadPcap(const QString &path)
     m_label->setText(QStringLiteral("pcap版本%1.%2，文件里共有%3个包")
             .arg(major).arg(minor).arg(row));
     return true;
+}
+
+// 8.3：点"打开文件"按钮 → 弹系统对话框 → 用选中的路径调 loadPcap
+void Widget::onOpenFile()
+{
+    // getOpenFileName 返回用户选的路径；点"取消"时返回空字符串
+    const QString path=QFileDialog::getOpenFileName(
+                this,
+                QStringLiteral("打开 pcap 文件"),
+                QString(),   // 起始目录：留空 = 由 Qt 决定（一般是上次用过的目录）
+                QStringLiteral("抓包文件 (*.pcap *.cap);;所有文件 (*.*)"));
+
+    if(!path.isEmpty())
+        loadPcap(path);   // ← 同一个 loadPcap，这次读的是用户选的文件
+}
+
+// 8.3：有东西被拖到窗口上 → 告诉系统"我接受"
+void Widget::dragEnterEvent(QDragEnterEvent *e)
+{
+    // 拖进来的是"文件/链接"才接受（hasUrls）
+    if(e->mimeData()->hasUrls())
+        e->acceptProposedAction();
+}
+
+// 8.3：文件在窗口里松手 → 取第一个文件的本地路径 → loadPcap
+void Widget::dropEvent(QDropEvent *e)
+{
+    const QList<QUrl> urls=e->mimeData()->urls();
+    if(urls.isEmpty())
+        return;
+
+    // toLocalFile()：把 file:///E:/xxx.pcap 这种 URL 转成 E:/xxx.pcap
+    loadPcap(urls.first().toLocalFile());
 }
 
 // 填一行摘要：序号 / 时间 / 长度 / 源地址 / 目的地址 / 协议
