@@ -32,3 +32,15 @@ SOURCES += main.cpp\
         widget.cpp
 
 HEADERS  += widget.h
+
+# ---- 9.1 实时抓包：Npcap SDK（换电脑只改下面这一行路径）----
+#   32 位 MinGW 必须用 Lib/wpcap.lib（不是 Lib/x64/wpcap.lib）
+NPCAP_SDK = E:/Npcap/npcap-sdk-1.17
+
+CONFIG += c++11
+
+win32 {
+    INCLUDEPATH += "$$NPCAP_SDK/Include"
+    LIBS += "$$NPCAP_SDK/Lib/wpcap.lib" "$$NPCAP_SDK/Lib/Packet.lib"
+}
+unix: LIBS += -lpcap

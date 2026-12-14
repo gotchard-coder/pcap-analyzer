@@ -1,3 +1,4 @@
+#include <pcap.h>   // ★ 放最前面：pcap.h 会引入 winsock2.h，和 Qt 的头一起 include 容易冲突
 #include "widget.h"
 #include <QLabel>
 #include <QVBoxLayout>
@@ -16,6 +17,7 @@
 #include <QTextBlock> // 要用 QTextBlock::position() 定位到某一行
 #include <QTextDocument> // document()->findBlockByNumber(rowNum)→ 拿到这一行的 QTextBlock
 #include <QColor> // 高亮用的颜色
+#include <QComboBox>        // 9.1 网卡下拉框
 #include <QPushButton>      // 8.3 "打开文件"按钮
 #include <QHBoxLayout>      // 8.3 把按钮横着排一行
 #include <QFileDialog>      // 8.3 选文件对话框
@@ -231,6 +233,7 @@ Widget::Widget(QWidget *parent)
     m_label =new QLabel(this);
     // 标签只占一行高，别被布局拉伸（不写这行，窗口拉大时标签会变成一大块空白）
     m_label->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+
     m_label->setText(QStringLiteral("正在读取...."));
 
     m_table=new QTableWidget(this);
@@ -300,9 +303,14 @@ Widget::Widget(QWidget *parent)
     // ---- 8.3 顶部工具条：打开文件按钮 ----
     m_openBtn=new QPushButton(QStringLiteral("打开文件"),this);
 
+    // 9.1：网卡下拉框
+    m_devBox=new QComboBox(this);
+    m_devBox->setMinimumWidth(300);
+
     QHBoxLayout *topBar=new QHBoxLayout;
     topBar->addWidget(m_openBtn);
-    topBar->addStretch(1);   // 往右撑开，免得按钮被拉成一长条
+    topBar->addWidget(m_devBox,2);   // 2 = 让它比按钮多占点宽度
+    topBar->addStretch(1);
 
     // 布局：不放进布局的控件会贴在左上角、还可能被别的控件盖住
     QVBoxLayout *layout=new QVBoxLayout(this);
@@ -326,6 +334,8 @@ Widget::Widget(QWidget *parent)
 
     // 启动时读样例文件（"打开文件"和以后的实时抓包都走 loadPcap）
     loadPcap(QStringLiteral(PCAP_SAMPLE_DIR "/sample.pcap"));
+
+    fillDeviceList();   // 9.1 把网卡填进下拉框
 }
 
 // 清空表格和数据（打开新文件 / 重新抓包之前调用）
@@ -413,6 +423,53 @@ bool Widget::loadPcap(const QString &path)
     m_label->setText(QStringLiteral("pcap版本%1.%2，文件里共有%3个包")
             .arg(major).arg(minor).arg(row));
     return true;
+}
+
+// 9.1：枚举网卡，每项显示"描述 [设备名]"，设备名存进 itemData 后面抓包要用
+void Widget::fillDeviceList()
+{
+    char errbuf[PCAP_ERRBUF_SIZE]={0};
+    pcap_if_t *devs=nullptr;
+
+    // pcap_findalldevs：把系统里所有网络接口列出来（含虚拟机/回环那些）
+    if(pcap_findalldevs(&devs,errbuf)!=0){
+        m_devBox->addItem(QStringLiteral("未找到网卡（Npcap 没装好？）"));
+        return;
+    }
+
+    for(pcap_if_t *d=devs;d;d=d->next){
+        // d->name 是设备名（\Device\NPF_{GUID}），d->description 是人类可读的描述
+        const QString name=QString::fromLocal8Bit(d->name);
+        const QString desc=d->description?QString::fromLocal8Bit(d->description):name;
+
+        // addItem(显示的文字, 额外数据)：额外数据存进 itemData，抓包时用 currentData() 取
+        m_devBox->addItem(QStringLiteral("%1  [%2]").arg(desc,name),name);
+    }
+
+    pcap_freealldevs(devs);   // ★ 用完必须释放，不然内存漏
+
+    if(m_devBox->count()==0){
+        m_devBox->addItem(QStringLiteral("未找到网卡"));
+        return;
+    }
+
+    // 9.1：默认选中"真实网卡"，跳过下面这些虚拟/伪接口
+    static const char *kVirtual[]={"WAN Miniport","VMware","Hyper-V","Bluetooth",
+                                   "Wi-Fi Direct","loopback","Npcap"};
+    for(int i=0;i<m_devBox->count();++i){
+        const QString t=m_devBox->itemText(i);
+        bool isVirtual=false;
+        for(const char *kw:kVirtual){
+            if(t.contains(QLatin1String(kw),Qt::CaseInsensitive)){
+                isVirtual=true;
+                break;
+            }
+        }
+        if(!isVirtual){
+            m_devBox->setCurrentIndex(i);
+            break;
+        }
+    }
 }
 
 // 8.3：点"打开文件"按钮 → 弹系统对话框 → 用选中的路径调 loadPcap
