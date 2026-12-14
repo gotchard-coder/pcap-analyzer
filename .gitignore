@@ -14,4 +14,4 @@ ui_*.h
 debug/
 release/
 *.exe
-*.dll
+*.dll.obsidian/
